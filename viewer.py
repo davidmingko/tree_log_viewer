@@ -178,6 +178,9 @@ class LogTreeViewer:
         self.pending_id: str | None = None
         self.pending_entry: LogEntry | None = None
         self.expand_new = False
+        self.levels = {level: tk.BooleanVar(root, value=True)
+                       for level in ('debug', 'info', 'warning', 'error')}
+        self._entry_levels: dict[str, str] = {}
         self._wrapped: dict[str, list[str]] = {}
         self._continuations: dict[str, str] = {}
         self._resize_pending = False
@@ -196,6 +199,9 @@ class LogTreeViewer:
         view_menu = tk.Menu(menu, tearoff=False)
         view_menu.add_command(label='Expand All', command=lambda: self.set_expanded(True))
         view_menu.add_command(label='Collapse All', command=lambda: self.set_expanded(False))
+        view_menu.add_separator()
+        for level, enabled in self.levels.items():
+            view_menu.add_checkbutton(label=level.capitalize(), variable=enabled, command=self._filter_levels)
         menu.add_cascade(label='View', menu=view_menu)
         root.config(menu=menu)
 
@@ -244,7 +250,8 @@ class LogTreeViewer:
 
     def select_file(self, path: str):
         self.tail = CsvTail(path)
-        self.tree.delete(*self.tree.get_children())
+        self.tree.delete(*self._entry_levels)
+        self._entry_levels.clear()
         self._wrapped.clear()
         self._continuations.clear()
         self.pending_id = None
@@ -265,6 +272,7 @@ class LogTreeViewer:
                     if self.pending_id is not None:
                         self._forget_wrapped(self.pending_id)
                         self.tree.delete(self.pending_id)
+                        del self._entry_levels[self.pending_id]
                         self.pending_id = None
                     for entry in update.entries:
                         self.add_entry(entry)
@@ -279,7 +287,8 @@ class LogTreeViewer:
         self.root.after(delay, self._poll)
 
     def add_entry(self, entry: LogEntry) -> str:
-        tags = ('error',) if entry.level.casefold() == 'error' else ()
+        level = entry.level.strip().casefold()
+        tags = ('error',) if level == 'error' else ()
         date, time = entry.date_and_time
         root_id = self._insert(
             '', entry.message,
@@ -310,7 +319,20 @@ class LogTreeViewer:
                         self._add_json(root_id, f'[{index}]', child, tags)
                 elif details is not None and details != '':
                     self._insert(root_id, json.dumps(details, ensure_ascii=False), tags=tags)
+        self._entry_levels[root_id] = level
+        if not self._level_enabled(level):
+            self.tree.detach(root_id)
         return root_id
+
+    def _level_enabled(self, level: str) -> bool:
+        return level in self.levels and self.levels[level].get()
+
+    def _filter_levels(self):
+        for item, level in self._entry_levels.items():
+            if self._level_enabled(level):
+                self.tree.move(item, '', 'end')
+            else:
+                self.tree.detach(item)
 
     def _insert(self, parent: str, text: str, values=('',) * 7, tags=()) -> str:
         item = self.tree.insert(parent, 'end', text=text, values=(*values, text),
@@ -458,7 +480,7 @@ class LogTreeViewer:
         if width == self._message_width:
             return
         self._message_width = width
-        stack = list(self.tree.get_children())
+        stack = list(self._entry_levels)
         while stack:
             item = stack.pop()
             stack.extend(self._children(item))
@@ -532,7 +554,7 @@ class LogTreeViewer:
 
     def set_expanded(self, expanded: bool):
         self.expand_new = expanded
-        stack = list(self.tree.get_children())
+        stack = list(self._entry_levels)
         while stack:
             item = stack.pop()
             self._set_open(item, expanded)

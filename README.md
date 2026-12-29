@@ -13,6 +13,8 @@ Use **File > Open** to select or change files and **View > Expand All** or
 **Collapse All** to control the tree. Click a row or its arrow to expand or
 collapse it. New records are followed automatically; scrolling up pauses
 automatic scrolling until you return to the bottom.
+The **View** menu also filters debug, info, warning, and error entries; all four
+levels are enabled initially. Entries with other levels are not displayed.
 Long messages and details end in an ellipsis; click their text to toggle word
 wrap. For a long expandable entry, click its arrow to expand or collapse JSON.
 

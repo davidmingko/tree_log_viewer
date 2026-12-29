@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from log_tree_viewer.viewer import CsvTail, LogEntry, LogTreeViewer, main
+from tree_log_viewer.viewer import CsvTail, LogEntry, LogTreeViewer, main
 
 
 class CsvTailTests(unittest.TestCase):
@@ -133,6 +133,87 @@ class ViewerTests(unittest.TestCase):
     def tearDown(self):
         self.after.stop()
         self.root.destroy()
+
+    def test_view_level_checkboxes_filter_existing_and_new_entries(self):
+        menu = self.root.nametowidget(self.root['menu'])
+        view_menu = menu.nametowidget(menu.entrycget('View', 'menu'))
+        for level in ('Debug', 'Info', 'Warning', 'Error'):
+            self.assertEqual(view_menu.type(level), 'checkbutton')
+            self.assertTrue(self.viewer.levels[level.lower()].get())
+
+        entries = [
+            self.viewer.add_entry(LogEntry('time', level, level, '{"nested":1}'))
+            for level in ('DEBUG', 'info', 'Warning', 'ERROR')
+        ]
+        self.viewer._set_open(entries[0], True)
+        view_menu.invoke('Debug')
+        view_menu.invoke('Error')
+        new_debug = self.viewer.add_entry(LogEntry('time', 'debug', 'new debug'))
+        new_info = self.viewer.add_entry(LogEntry('time', 'INFO', 'new info'))
+        self.viewer.add_entry(LogEntry('time', 'trace', 'unknown level'))
+        self.assertEqual(self.viewer.tree.get_children(), (entries[1], entries[2], new_info))
+
+        view_menu.invoke('Info')
+        view_menu.invoke('Warning')
+        self.assertEqual(self.viewer.tree.get_children(), ())
+        view_menu.invoke('Info')
+        view_menu.invoke('Warning')
+        view_menu.invoke('Error')
+        view_menu.invoke('Debug')
+        self.assertEqual(self.viewer.tree.get_children(), (*entries, new_debug, new_info))
+        self.assertTrue(self.viewer._is_open(entries[0]))
+        self.assertEqual(self.viewer.tree.item(entries[3], 'tags'), ('error',))
+
+    def test_hidden_wrapped_entry_reflows_and_expands(self):
+        item = self.viewer.add_entry(LogEntry('time', 'debug', 'long message ' * 100, '{"child":1}'))
+        child = self.viewer.tree.get_children(item)[0]
+        self.root.update()
+        self.viewer._wrap(item)
+        self.viewer.levels['debug'].set(False)
+        self.viewer._filter_levels()
+        self.viewer.tree.column('message', width=200)
+        self.viewer._resize()
+        self.viewer.set_expanded(True)
+        self.viewer.levels['debug'].set(True)
+        self.viewer._filter_levels()
+        self.assertIn(item, self.viewer._wrapped)
+        self.assertEqual(self.viewer._children(item), (child,))
+        self.assertTrue(self.viewer._is_open(item))
+        self.assertTrue(all(self.viewer._font.measure(self.viewer.tree.item(row, 'values')[-1])
+                            <= self.viewer.tree.column('message', 'width') - 8
+                            for row in self.viewer._wrapped[item]))
+
+    def test_hidden_pending_entry_and_file_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'log.csv'
+            path.write_text('time,DEBUG,Pending', encoding='utf-8')
+            self.viewer.select_file(str(path))
+            self.viewer.levels['debug'].set(False)
+            self.viewer._filter_levels()
+            self.viewer._poll()
+            pending = self.viewer.pending_id
+            self.assertIsNotNone(pending)
+            self.assertEqual(self.viewer.tree.get_children(), ())
+            with path.open('a', encoding='utf-8') as file:
+                file.write(' message,\n')
+            self.viewer._poll()
+            self.assertFalse(self.viewer.tree.exists(pending))
+            self.assertEqual(self.viewer.tree.get_children(), ())
+            self.viewer.levels['debug'].set(True)
+            self.viewer._filter_levels()
+            items = self.viewer.tree.get_children()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(self.viewer.tree.item(items[0], 'text'), 'Pending message')
+
+            self.viewer.levels['debug'].set(False)
+            self.viewer._filter_levels()
+            self.viewer.select_file(str(path))
+            self.assertFalse(self.viewer.tree.exists(items[0]))
+            self.viewer._poll()
+            self.assertEqual(self.viewer.tree.get_children(), ())
+            self.viewer.levels['debug'].set(True)
+            self.viewer._filter_levels()
+            self.assertEqual(len(self.viewer.tree.get_children()), 1)
 
     def test_json_tree_error_color_click_and_expand_all(self):
         item = self.viewer.add_entry(LogEntry(
@@ -313,7 +394,7 @@ class ViewerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'log.csv'
             path.write_text('time,info,Selected,\n', encoding='utf-8')
-            with patch('log_tree_viewer.viewer.filedialog.askopenfilename', return_value=str(path)):
+            with patch('tree_log_viewer.viewer.filedialog.askopenfilename', return_value=str(path)):
                 self.viewer.open_file()
             self.assertEqual(self.root.title(), f'Tree Log Viewer - {path}')
             self.viewer._poll()
@@ -338,9 +419,9 @@ class CommandLineTests(unittest.TestCase):
     def test_filename_is_passed_to_viewer(self):
         root = Mock()
         with (
-            patch('sys.argv', ['log_tree_viewer', 'example.csv']),
-            patch('log_tree_viewer.viewer.tk.Tk', return_value=root),
-            patch('log_tree_viewer.viewer.LogTreeViewer') as viewer,
+            patch('sys.argv', ['tree_log_viewer', 'example.csv']),
+            patch('tree_log_viewer.viewer.tk.Tk', return_value=root),
+            patch('tree_log_viewer.viewer.LogTreeViewer') as viewer,
         ):
             main()
         viewer.assert_called_once_with(root, 'example.csv')
