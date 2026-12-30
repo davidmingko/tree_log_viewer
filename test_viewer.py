@@ -134,6 +134,112 @@ class ViewerTests(unittest.TestCase):
         self.after.stop()
         self.root.destroy()
 
+    def test_clear_log_keeps_file_and_tails_new_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'log.csv'
+            pending_text = 'Pending ' + 'x' * 500
+            original = f'time,debug,hidden,\ntime,info,{pending_text}'
+            path.write_text(original, encoding='utf-8')
+            self.viewer.select_file(str(path))
+            self.viewer.levels['debug'].set(False)
+            self.viewer._poll()
+            pending = self.viewer.pending_id
+            self.viewer._wrap(pending)
+            self.assertIn(pending, self.viewer._wrapped)
+            menu = self.root.nametowidget(self.root['menu'])
+            view_menu = menu.nametowidget(menu.entrycget('View', 'menu'))
+            view_menu.invoke('Clear Log')
+            self.assertEqual(path.read_text(encoding='utf-8'), original)
+            self.assertFalse(self.viewer._entry_levels)
+            self.assertFalse(self.viewer._entries)
+            self.assertFalse(self.viewer._wrapped)
+            self.assertFalse(self.viewer._continuations)
+            self.assertFalse(self.viewer.tree.exists(pending))
+            self.viewer._poll()
+            self.assertEqual(self.viewer.tree.get_children(), ())
+            with path.open('a', encoding='utf-8') as file:
+                file.write(' complete,\n')
+            self.viewer._poll()
+            items = self.viewer.tree.get_children()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(self.viewer.tree.item(items[0], 'text'), pending_text + ' complete')
+            self.viewer.levels['debug'].set(True)
+            self.viewer._filter_levels()
+            self.assertEqual(self.viewer.tree.get_children(), items)
+
+    def test_always_scroll_option_follows_new_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'log.csv'
+            path.write_text(''.join(f'time,info,Entry {index},\n' for index in range(150)), encoding='utf-8')
+            self.viewer.select_file(str(path))
+            self.viewer._poll()
+            self.root.update()
+            self.viewer.tree.yview_moveto(0)
+            self.root.update()
+            menu = self.root.nametowidget(self.root['menu'])
+            view_menu = menu.nametowidget(menu.entrycget('View', 'menu'))
+            self.assertEqual(view_menu.type('Always Scroll to Bottom'), 'checkbutton')
+            self.assertFalse(self.viewer.auto_scroll.get())
+            with path.open('a', encoding='utf-8') as file:
+                file.write('time,info,First new entry,\n')
+            self.viewer._poll()
+            self.root.update()
+            self.assertLess(self.viewer.tree.yview()[1], 0.99)
+            view_menu.invoke('Always Scroll to Bottom')
+            with path.open('a', encoding='utf-8') as file:
+                file.write('time,info,Second new entry,\n')
+            self.viewer._poll()
+            self.root.update()
+            self.assertGreaterEqual(self.viewer.tree.yview()[1], 0.999)
+            self.viewer.tree.yview_moveto(0)
+            self.viewer._poll()
+            self.root.update()
+            self.assertLess(self.viewer.tree.yview()[1], 0.99)
+
+    def test_copy_menu_and_shortcut_use_full_selected_contents(self):
+        text = 'long message ' * 100
+        details = '{"nested":{"value":"secret"}}'
+        item = self.viewer.add_entry(LogEntry('time', 'info', text, details))
+        child = self.viewer.tree.get_children(item)[0]
+        self.root.update()
+        self.viewer._wrap(item)
+        continuation = self.viewer._wrapped[item][0]
+        self.viewer.tree.selection_set(continuation)
+        self.viewer.tree.focus(continuation)
+        self.viewer.tree.focus_force()
+        self.root.update()
+        menu = self.root.nametowidget(self.root['menu'])
+        edit_menu = menu.nametowidget(menu.entrycget('Edit', 'menu'))
+        with (patch.object(self.root, 'clipboard_clear') as clear,
+              patch.object(self.root, 'clipboard_append') as append):
+            self.viewer.tree.event_generate('<Control-c>')
+            self.root.update()
+            append.assert_called_with(text)
+            self.assertTrue(clear.called)
+            self.viewer.tree.selection_set(child)
+            edit_menu.invoke('Copy Selected Text')
+            append.assert_called_with('nested')
+            edit_menu.invoke('Copy Message')
+            append.assert_called_with(text)
+            edit_menu.invoke('Copy Details')
+            append.assert_called_with(details)
+            self.viewer.tree.selection_remove(child)
+            append.reset_mock()
+            edit_menu.invoke('Copy Selected Text')
+            append.assert_not_called()
+
+    def test_heading_click_does_not_expand_row_below(self):
+        item = self.viewer.add_entry(LogEntry('time', 'info', 'Expandable', '{"child":1}'))
+        self.root.update()
+        x, y, width, _ = self.viewer.tree.bbox(item, 'message')
+        heading_y = y - 5
+        self.assertIn(self.viewer.tree.identify_region(x + width // 2, heading_y), ('heading', 'separator'))
+        with patch.object(self.viewer.tree, 'identify_row', return_value=item):
+            self.viewer.tree.event_generate('<Button-1>', x=x + width // 2, y=heading_y)
+            self.root.update()
+        self.assertFalse(self.viewer._is_open(item))
+        self.assertNotIn(item, self.viewer._wrapped)
+
     def test_view_level_checkboxes_filter_existing_and_new_entries(self):
         menu = self.root.nametowidget(self.root['menu'])
         view_menu = menu.nametowidget(menu.entrycget('View', 'menu'))

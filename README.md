@@ -13,10 +13,17 @@ Use **File > Open** to select or change files and **View > Expand All** or
 **Collapse All** to control the tree. Click a row or its arrow to expand or
 collapse it. New records are followed automatically; scrolling up pauses
 automatic scrolling until you return to the bottom.
+Enable **View > Always Scroll to Bottom** to follow new entries even while
+scrolled up. **View > Clear Log** clears the displayed entries without changing
+the file or stopping the tail; unread or newly appended data can still appear.
 The **View** menu also filters debug, info, warning, and error entries; all four
 levels are enabled initially. Entries with other levels are not displayed.
 Long messages and details end in an ellipsis; click their text to toggle word
 wrap. For a long expandable entry, click its arrow to expand or collapse JSON.
+Use **Edit > Copy Selected Text** (Command+C on macOS, Ctrl+C elsewhere) to copy
+the full text of selected rows, including wrapped rows. **Copy Message** and
+**Copy Details** copy those original fields for the selected entries; selecting
+a nested detail copies from its containing entry.
 
 The UTF-8 CSV has columns in this order: date, time, level, source node,
 source endpoint, destination node, destination endpoint, short message, and

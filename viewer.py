@@ -178,9 +178,11 @@ class LogTreeViewer:
         self.pending_id: str | None = None
         self.pending_entry: LogEntry | None = None
         self.expand_new = False
+        self.auto_scroll = tk.BooleanVar(root, value=False)
         self.levels = {level: tk.BooleanVar(root, value=True)
                        for level in ('debug', 'info', 'warning', 'error')}
         self._entry_levels: dict[str, str] = {}
+        self._entries: dict[str, LogEntry] = {}
         self._wrapped: dict[str, list[str]] = {}
         self._continuations: dict[str, str] = {}
         self._resize_pending = False
@@ -196,7 +198,16 @@ class LogTreeViewer:
         file_menu.add_separator()
         file_menu.add_command(label='Quit', command=root.destroy)
         menu.add_cascade(label='File', menu=file_menu)
+        edit_menu = tk.Menu(menu, tearoff=False)
+        shortcut = 'Command+C' if sys.platform == 'darwin' else 'Ctrl+C'
+        edit_menu.add_command(label='Copy Selected Text', accelerator=shortcut, command=self.copy_selected)
+        edit_menu.add_command(label='Copy Message', command=lambda: self.copy_entry_field('message'))
+        edit_menu.add_command(label='Copy Details', command=lambda: self.copy_entry_field('details'))
+        menu.add_cascade(label='Edit', menu=edit_menu)
         view_menu = tk.Menu(menu, tearoff=False)
+        view_menu.add_command(label='Clear Log', command=self.clear_log)
+        view_menu.add_checkbutton(label='Always Scroll to Bottom', variable=self.auto_scroll)
+        view_menu.add_separator()
         view_menu.add_command(label='Expand All', command=lambda: self.set_expanded(True))
         view_menu.add_command(label='Collapse All', command=lambda: self.set_expanded(False))
         view_menu.add_separator()
@@ -231,6 +242,8 @@ class LogTreeViewer:
         self.tree.bind('<Button-1>', self._click)
         self.tree.bind('<Left>', lambda event: self._key_expand(event, False))
         self.tree.bind('<Right>', lambda event: self._key_expand(event, True))
+        self.tree.bind('<Control-c>', self.copy_selected)
+        self.tree.bind('<Command-c>' if sys.platform == 'darwin' else '<Control-C>', self.copy_selected)
         self.tree.bind('<Configure>', self._schedule_resize)
         self.tree.bind('<ButtonRelease-1>', self._schedule_resize)
         self.tree.bind('<<TreeviewOpen>>', self._opening)
@@ -250,14 +263,38 @@ class LogTreeViewer:
 
     def select_file(self, path: str):
         self.tail = CsvTail(path)
-        self.tree.delete(*self._entry_levels)
-        self._entry_levels.clear()
-        self._wrapped.clear()
-        self._continuations.clear()
-        self.pending_id = None
+        self.clear_log()
         self.pending_entry = None
         self.status.set(f'Reading {path}')
         self.root.title(f'Tree Log Viewer - {path}')
+
+    def clear_log(self):
+        self.tree.delete(*self._entry_levels)
+        self._entry_levels.clear()
+        self._entries.clear()
+        self._wrapped.clear()
+        self._continuations.clear()
+        self.pending_id = None
+
+    def copy_selected(self, _event=None):
+        items = [self._continuations.get(item, item) for item in self.tree.selection()]
+        if items:
+            self._copy_text('\n'.join(self.tree.item(item, 'text') for item in dict.fromkeys(items)))
+        return 'break'
+
+    def copy_entry_field(self, field: str):
+        items = []
+        for selected in self.tree.selection():
+            item = self._continuations.get(selected, selected)
+            while self.tree.parent(item):
+                item = self.tree.parent(item)
+            items.append(item)
+        if items:
+            self._copy_text('\n'.join(getattr(self._entries[item], field) for item in dict.fromkeys(items)))
+
+    def _copy_text(self, text: str):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
 
     def _poll(self):
         delay = 500
@@ -273,13 +310,14 @@ class LogTreeViewer:
                         self._forget_wrapped(self.pending_id)
                         self.tree.delete(self.pending_id)
                         del self._entry_levels[self.pending_id]
+                        del self._entries[self.pending_id]
                         self.pending_id = None
                     for entry in update.entries:
                         self.add_entry(entry)
                     self.pending_entry = update.pending
                     if update.pending is not None:
                         self.pending_id = self.add_entry(update.pending)
-                    if at_bottom:
+                    if at_bottom or self.auto_scroll.get():
                         self.tree.yview_moveto(1.0)
                 self.status.set(f'Tailing {self.tail.path}')
                 if update.more:
@@ -320,6 +358,7 @@ class LogTreeViewer:
                 elif details is not None and details != '':
                     self._insert(root_id, json.dumps(details, ensure_ascii=False), tags=tags)
         self._entry_levels[root_id] = level
+        self._entries[root_id] = entry
         if not self._level_enabled(level):
             self.tree.detach(root_id)
         return root_id
@@ -504,6 +543,8 @@ class LogTreeViewer:
             self._insert(parent, f'{label}: {text}', tags=tags)
 
     def _click(self, event):
+        if self.tree.identify_region(event.x, event.y) not in ('cell', 'tree'):
+            return None
         item = self.tree.identify_row(event.y)
         if item in self._continuations:
             item = self._continuations[item]
